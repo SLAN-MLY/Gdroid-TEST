@@ -392,16 +392,18 @@ private fun ProfileSummary(profile: LocalProfile, onClick: () -> Unit) {
 private fun NetworkTab(status: NetworkStatus?, profile: LocalProfile, pending: List<EngineHolder.PendingJoin>, needsConsent: Boolean, onEnableRouting: () -> Unit, onToggle: (Boolean) -> Unit, onMember: (MemberView) -> Unit, onApprove: (EngineHolder.PendingJoin) -> Unit, onDeny: (EngineHolder.PendingJoin) -> Unit, onCreate: () -> Unit, onJoin: () -> Unit, onAddFriend: () -> Unit) {
     val speakingPeers by VoiceChat.speakingPeers.collectAsState()
     val localSpeaking by VoiceChat.localSpeaking.collectAsState()
-    var pingResults by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     if (status == null) return NoNetwork(onCreate, onJoin)
-    LaunchedEffect(status.members.map { it.nodeId }) {
-        status.members.forEach { member ->
-            if (member.isSelf) {
-                pingResults = pingResults + (member.nodeId to 0L)
-            } else {
-                runCatching { EngineHolder.pingMember(member.nodeId).toLong() }
-                    .onSuccess { rtt -> pingResults = pingResults + (member.nodeId to rtt) }
-            }
+    LaunchedEffect(status.members.map { it.nodeId to it.online }) {
+        while (true) {
+            // Only the lexicographically lower node pings each pair. The result
+            // is then sent back to the other side, so both cards show one shared
+            // measurement instead of two unsynchronised local readings.
+            status.members
+                .filter { it.online && !it.isSelf && it.nodeId > status.selfNodeId }
+                .forEach { member ->
+                    runCatching { EngineHolder.pingMember(member.nodeId) }
+                }
+            kotlinx.coroutines.delay(2_000)
         }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -413,7 +415,7 @@ private fun NetworkTab(status: NetworkStatus?, profile: LocalProfile, pending: L
                 member,
                 onMember,
                 speakingPeers.contains(member.nodeId) || (member.isSelf && localSpeaking),
-                pingMs = pingResults[member.nodeId],
+                pingMs = if (member.isSelf) 0L else member.pingMs?.toLong(),
             )
         }
     }

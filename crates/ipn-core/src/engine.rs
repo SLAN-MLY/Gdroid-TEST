@@ -70,6 +70,7 @@ const VOICE_MAGIC: &[u8] = b"GVANVOICE1";
 /// route to be enabled before measuring a member.
 const PING_MAGIC: &[u8] = b"GVANPING1";
 const PONG_MAGIC: &[u8] = b"GVANPONG1";
+const PING_RESULT_MAGIC: &[u8] = b"GVANPRTT1";
 const CONFIG_FILE: &str = "network.cbor";
 
 /// How often (ms) to re-seed the roster-doc live-sync gossip swarm as a periodic
@@ -311,6 +312,9 @@ pub struct MemberView {
     pub profile_bio: Option<String>,
     #[serde(default)]
     pub profile_avatar: Option<Vec<u8>>,
+    /// Latest shared RTT measurement for this peer, in milliseconds.
+    #[serde(default)]
+    pub ping_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -460,10 +464,12 @@ struct Inner {
     my_id: Id,
     shared_profile: StdRwLock<Option<(String, String, String, Option<Vec<u8>>)>>,
     profile_revision: AtomicU64,
+    profile_dirty: AtomicBool,
     data_dir: PathBuf,
     state: Mutex<State>,
     events: broadcast::Sender<EngineEvent>,
     pending_pings: StdMutex<HashMap<[u8; 8], oneshot::Sender<()>>>,
+    peer_rtt: StdMutex<HashMap<Id, u64>>,
     /// Live mesh connections by peer, kept in a cheap sync lock so the TUN read
     /// loop and per-connection datagram readers route without touching the async
     /// state mutex on every packet.
@@ -637,6 +643,7 @@ impl Engine {
             my_id,
             shared_profile: StdRwLock::new(None),
             profile_revision: AtomicU64::new(0),
+            profile_dirty: AtomicBool::new(false),
             data_dir,
             state: Mutex::new(State {
                 config: None,
@@ -649,6 +656,7 @@ impl Engine {
             }),
             events,
             pending_pings: StdMutex::new(HashMap::new()),
+            peer_rtt: StdMutex::new(HashMap::new()),
             conns: StdRwLock::new(HashMap::new()),
             routes: StdRwLock::new(RouteTable::default()),
             tun: StdRwLock::new(None),
@@ -779,7 +787,14 @@ impl Engine {
             .await.map_err(|_| anyhow::anyhow!("ping timeout"))?
             .map_err(|_| anyhow::anyhow!("ping cancelled"));
         self.inner.pending_pings.lock().unwrap().remove(&nonce);
-        result.map(|_| started.elapsed().as_millis() as u64)
+        let rtt = result.map(|_| started.elapsed().as_millis() as u64)?;
+        self.inner.peer_rtt.lock().unwrap().insert(peer, rtt);
+        let mut shared = Vec::with_capacity(PING_RESULT_MAGIC.len() + 8);
+        shared.extend_from_slice(PING_RESULT_MAGIC);
+        shared.extend_from_slice(&rtt.to_le_bytes());
+        conn.send_datagram(Bytes::from(shared)).context("send shared ping result")?;
+        let _ = self.inner.events.send(EngineEvent::Changed);
+        Ok(rtt)
     }
 
     /// Switch the maintenance-loop pace. Android drops to [`Pace::Background`] when
@@ -1751,6 +1766,7 @@ impl Engine {
         let revision = self.inner.profile_revision.fetch_add(1, Ordering::SeqCst) + 1;
         *self.inner.shared_profile.write().unwrap() =
             Some((kind.clone(), name.clone(), bio.clone(), avatar.clone()));
+        self.inner.profile_dirty.store(true, Ordering::SeqCst);
         if let Some(sender) = sender {
             let p = Profile::signed(
                 net_id,
@@ -1767,6 +1783,7 @@ impl Engine {
             sender.broadcast(Bytes::from(buf)).await?;
         }
         let _ = self.inner.events.send(EngineEvent::Changed);
+        self.inner.tick_notify.notify_one();
         Ok(())
     }
 
@@ -1901,6 +1918,11 @@ impl Engine {
                         .and_then(|p| p.3.clone())
                 } else {
                     ps.and_then(|p| p.profile_avatar.clone())
+                },
+                ping_ms: if is_self {
+                    None
+                } else {
+                    self.inner.peer_rtt.lock().unwrap().get(id).copied()
                 },
                 node_id: node_hex,
             });
@@ -2545,7 +2567,11 @@ async fn tick(inner: &Arc<Inner>) -> Result<()> {
         let shared_profile = inner.shared_profile.read().unwrap().clone();
         if let Some((kind, name, bio, avatar)) = shared_profile {
             let rev = inner.profile_revision.load(Ordering::Relaxed);
-            if rev > 0 && (due_presence || now_coarse % 60_000 < 3_000) {
+            if rev > 0
+                && (inner.profile_dirty.swap(false, Ordering::SeqCst)
+                    || due_presence
+                    || now_coarse % 60_000 < 3_000)
+            {
                 let profile = Profile::signed(
                     cfg.secret().network_id(),
                     &inner.device_key,
@@ -3269,6 +3295,15 @@ async fn register_mesh(inner: &Arc<Inner>, peer: Id, conn: Connection) {
                         if let Some(tx) = inner.pending_pings.lock().unwrap().remove(&key) {
                             let _ = tx.send(());
                         }
+                    }
+                    continue;
+                }
+                if let Some(value) = pkt.strip_prefix(PING_RESULT_MAGIC) {
+                    if value.len() == 8 {
+                        let mut bytes = [0u8; 8];
+                        bytes.copy_from_slice(value);
+                        inner.peer_rtt.lock().unwrap().insert(peer, u64::from_le_bytes(bytes));
+                        let _ = inner.events.send(EngineEvent::Changed);
                     }
                     continue;
                 }

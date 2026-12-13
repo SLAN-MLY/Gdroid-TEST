@@ -76,6 +76,7 @@ pub struct MemberView {
     pub profile_name: Option<String>,
     pub profile_bio: Option<String>,
     pub profile_avatar: Option<Vec<u8>>,
+    pub ping_ms: Option<u64>,
 }
 
 impl From<ipn_core::MemberView> for MemberView {
@@ -100,6 +101,7 @@ impl From<ipn_core::MemberView> for MemberView {
             profile_name: m.profile_name,
             profile_bio: m.profile_bio,
             profile_avatar: m.profile_avatar,
+            ping_ms: m.ping_ms,
         }
     }
 }
