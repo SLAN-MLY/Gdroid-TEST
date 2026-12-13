@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
@@ -68,6 +69,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -77,6 +81,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -127,6 +134,8 @@ fun AppScreen(
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(0) }
     var dialog by remember { mutableStateOf<Dialog?>(null) }
+    var showIntro by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(2800); showIntro = false }
     LaunchedEffect(incomingInvite) {
         incomingInvite?.let {
             dialog = Dialog.Join(it)
@@ -141,7 +150,7 @@ fun AppScreen(
         listOf(
             NavDestination("Home", Icons.Default.Home),
             NavDestination("Network", Icons.Default.Lan),
-            NavDestination("Members", Icons.Default.People),
+            NavDestination("Chatting", Icons.Default.People),
             NavDestination("Settings", Icons.Default.Tune),
         )
     }
@@ -208,7 +217,7 @@ fun AppScreen(
                             onJoin = { dialog = Dialog.Join() },
                             onAddFriend = { dialog = Dialog.FriendInvite },
                         )
-                        2 -> MembersTab(status, onMember = { dialog = Dialog.MemberDetail(it) })
+                        2 -> ChatTab(status)
                         else -> SettingsTab(status, onAction = { dialog = it }, onVoiceChat = onVoiceChat, onVoiceTest = onVoiceTest)
                     }
                 }
@@ -222,6 +231,7 @@ fun AppScreen(
             }
         }
     }
+    if (showIntro) GalaxyIntro()
     joinSas?.let { JoinSasDialog(it) { EngineHolder.clearJoinSas() } }
     AppDialogs(dialog, status, { dialog = null }, onScanTicket, runAction, snackbar, { dialog = it })
 }
@@ -255,6 +265,35 @@ private fun NeuralBackdrop(modifier: Modifier = Modifier, content: @Composable C
             }
             .graphicsLayer { alpha = .999f },
     ) { Column(Modifier.fillMaxSize(), content = content) }
+}
+
+@Composable
+private fun GalaxyIntro() {
+    val transition = rememberInfiniteTransition(label = "galaxy-intro")
+    val pulse by transition.animateFloat(0.45f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "galaxy-pulse")
+    var letters by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(900); letters = 1
+        kotlinx.coroutines.delay(420); letters = 2
+        kotlinx.coroutines.delay(420); letters = 3
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
+                repeat(28) { i ->
+                    val x = ((i * 47) % 108 - 8).dp
+                    val y = ((i * 31) % 108 - 8).dp
+                    Box(Modifier.offset(x, y).size((2 + i % 4).dp).background(NeuralCyan.copy(alpha = pulse * (0.35f + (i % 5) * .1f))))
+                }
+                Text("G", color = NeuralText.copy(alpha = pulse), style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Black)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("V", "A", "N").forEachIndexed { index, letter ->
+                    AnimatedVisibility(visible = letters > index, enter = fadeIn(tween(300)) + scaleIn()) { Text(letter, color = if (index == 1) NeuralPink else NeuralViolet, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -455,6 +494,38 @@ private fun AnimatedPowerToggle(online: Boolean, onToggle: (Boolean) -> Unit) {
             Box(
                 Modifier.offset(x = offset).size(24.dp).clip(CircleShape).background(knob),
             )
+        }
+    }
+}
+
+@Composable
+private fun ChatTab(status: NetworkStatus?) {
+    val messages by EngineHolder.chatMessages.collectAsState()
+    var draft by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    if (status == null || status.online != true) return EmptyState("Join and connect to a network to open Chatting")
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+        Text("Chatting", color = NeuralText, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Authenticated text space · ${status.members.size} members", color = NeuralMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+            items(messages, key = { it.messageId }) { message ->
+                if (message.system) {
+                    Text(message.text, color = NeuralViolet, style = MaterialTheme.typography.labelMedium, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                } else {
+                    val mine = message.nodeId == status.selfNodeId
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+                        Column(Modifier.clip(RoundedCornerShape(18.dp)).background(if (mine) Color(0xFF284C63) else Color(0xFF252348)).padding(horizontal = 13.dp, vertical = 9.dp).widthIn(max = 310.dp)) {
+                            if (!mine) Text(message.displayName, color = NeuralCyan, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text(message.text, color = NeuralText, style = MaterialTheme.typography.bodyMedium)
+                            Text(java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(message.ts.toLong())), color = NeuralMuted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.End).padding(top = 3.dp))
+                        }
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = draft, onValueChange = { if (it.length <= 500) draft = it }, modifier = Modifier.weight(1f), placeholder = { Text("Type a message…") }, singleLine = false, maxLines = 4, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { if (draft.isNotBlank()) { val text = draft; draft = ""; scope.launch { runCatching { EngineHolder.sendChatMessage(text) } } } }))
+            IconButton(onClick = { if (draft.isNotBlank()) { val text = draft; draft = ""; scope.launch { runCatching { EngineHolder.sendChatMessage(text) } } } }) { Icon(Icons.Default.Send, contentDescription = "Send", tint = NeuralCyan) }
         }
     }
 }

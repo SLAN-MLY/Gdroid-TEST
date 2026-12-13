@@ -256,6 +256,22 @@ impl From<ipn_core::AuditEntry> for AuditEntry {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChatMessage {
+    pub message_id: String,
+    pub node_id: String,
+    pub display_name: String,
+    pub text: String,
+    pub ts: u64,
+    pub system: bool,
+}
+
+impl From<ipn_core::ChatView> for ChatMessage {
+    fn from(m: ipn_core::ChatView) -> Self {
+        Self { message_id: m.message_id, node_id: m.node_id, display_name: m.display_name, text: m.text, ts: m.ts, system: m.system }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Event callback — the Android-side observer, replacing the socket subscription.
 // ---------------------------------------------------------------------------
@@ -382,6 +398,14 @@ impl MobileEngine {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    pub fn chat_messages(&self) -> Result<Vec<ChatMessage>> {
+        Ok(self.rt.block_on(async { self.inner.engine.chat_messages().await })?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn send_chat_message(&self, text: String) -> Result<()> {
+        Ok(self.rt.block_on(async { self.inner.engine.send_chat_message(text).await })?)
     }
 
     // --- Network lifecycle -------------------------------------------------

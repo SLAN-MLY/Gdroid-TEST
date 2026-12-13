@@ -44,7 +44,8 @@ use crate::node::IrohNode;
 #[cfg(not(target_os = "android"))]
 use crate::presence::Locations;
 use crate::presence::{
-    GossipMsg, Presence, PresenceTracker, Profile, MAX_PROFILE_AVATAR_BYTES, MAX_PROFILE_NAME,
+    ChatMessage, GossipMsg, Presence, PresenceTracker, Profile, MAX_CHAT_TEXT,
+    MAX_PROFILE_AVATAR_BYTES, MAX_PROFILE_NAME,
 };
 use crate::roster::{now_ms, sign, Config, Id, InviteCheck, InviteKind, Nonce, Op, Role, Roster};
 use crate::router::{clamp_tcp_mss, dst_ipv4, is_own_underlay, RouteTable};
@@ -356,6 +357,27 @@ pub struct AuditEntry {
     pub action: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatView {
+    pub message_id: String,
+    pub node_id: String,
+    pub display_name: String,
+    pub text: String,
+    pub ts: u64,
+    pub system: bool,
+}
+
+fn chat_view(m: &ChatMessage) -> ChatView {
+    ChatView { message_id: data_encoding::HEXLOWER.encode(&m.message_id), node_id: data_encoding::HEXLOWER.encode(&m.node_id), display_name: m.display_name.clone(), text: m.text.clone(), ts: m.ts, system: m.system }
+}
+
+fn remember_chat(inner: &Inner, msg: ChatMessage) {
+    let mut history = inner.chat_history.lock().unwrap();
+    if history.iter().any(|m| m.message_id == msg.message_id) { return; }
+    history.push(msg);
+    if history.len() > 200 { let drop_n = history.len() - 200; history.drain(..drop_n); }
+}
+
 /// Events pushed to subscribers (the GUI) as things change.
 #[derive(Clone, Debug)]
 pub enum EngineEvent {
@@ -470,6 +492,7 @@ struct Inner {
     events: broadcast::Sender<EngineEvent>,
     pending_pings: StdMutex<HashMap<[u8; 8], oneshot::Sender<()>>>,
     peer_rtt: StdMutex<HashMap<Id, u64>>,
+    chat_history: StdMutex<Vec<ChatMessage>>,
     /// Live mesh connections by peer, kept in a cheap sync lock so the TUN read
     /// loop and per-connection datagram readers route without touching the async
     /// state mutex on every packet.
@@ -657,6 +680,7 @@ impl Engine {
             events,
             pending_pings: StdMutex::new(HashMap::new()),
             peer_rtt: StdMutex::new(HashMap::new()),
+            chat_history: StdMutex::new(Vec::new()),
             conns: StdRwLock::new(HashMap::new()),
             routes: StdRwLock::new(RouteTable::default()),
             tun: StdRwLock::new(None),
@@ -1839,6 +1863,32 @@ impl Engine {
         Ok(())
     }
 
+    pub async fn chat_messages(&self) -> Result<Vec<ChatView>> {
+        let st = self.inner.state.lock().await;
+        anyhow::ensure!(st.config.is_some(), "no network");
+        Ok(self.inner.chat_history.lock().unwrap().iter().map(chat_view).collect())
+    }
+
+    pub async fn send_chat_message(&self, text: String) -> Result<()> {
+        let text = text.trim().to_string();
+        anyhow::ensure!(!text.is_empty() && text.chars().count() <= MAX_CHAT_TEXT, "chat message must be 1..500 characters");
+        let (net_id, sender, name) = {
+            let st = self.inner.state.lock().await;
+            let cfg = st.config.as_ref().context("no network")?;
+            let name = self.inner.shared_profile.read().unwrap().as_ref().map(|p| p.1.clone()).unwrap_or_else(current_hostname);
+            (cfg.secret().network_id(), st.gossip_sender.clone(), name)
+        };
+        let msg = ChatMessage::signed(net_id, &self.inner.device_key, name, text, false, now_ms());
+        remember_chat(&self.inner, msg.clone());
+        if let Some(sender) = sender {
+            let mut buf = Vec::new();
+            ciborium::into_writer(&GossipMsg::Chat(msg), &mut buf).expect("serialize chat");
+            sender.broadcast(Bytes::from(buf)).await?;
+        }
+        let _ = self.inner.events.send(EngineEvent::Changed);
+        Ok(())
+    }
+
     /// Snapshot of the network for display.
     pub async fn status(&self) -> Result<NetworkStatus> {
         let st = self.inner.state.lock().await;
@@ -2193,6 +2243,18 @@ async fn activate(inner: &Arc<Inner>, cfg: StoredConfig) -> Result<()> {
                                 if changed {
                                     let _ = ti.events.send(EngineEvent::Changed);
                                 }
+                            }
+                        }
+                    }
+                    GossipMsg::Chat(chat) => {
+                        if chat.verify(&net_id) && chat.node_id != ti.my_id {
+                            let allowed = {
+                                let st = ti.state.lock().await;
+                                st.roster.member(&chat.node_id).is_some()
+                            };
+                            if allowed {
+                                remember_chat(&ti, chat);
+                                let _ = ti.events.send(EngineEvent::Changed);
                             }
                         }
                     }

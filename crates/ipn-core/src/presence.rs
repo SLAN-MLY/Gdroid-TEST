@@ -14,15 +14,18 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
 use crate::roster::Id;
 
 const DOMAIN: &str = "ipn-presence-v1";
 const PROFILE_DOMAIN: &str = "ipn-profile-v1";
+const CHAT_DOMAIN: &str = "ipn-chat-v1";
 pub const MAX_PROFILE_NAME: usize = 32;
 pub const MAX_PROFILE_BIO: usize = 120;
 pub const MAX_PROFILE_AVATAR_BYTES: usize = 16 * 1024;
+pub const MAX_CHAT_TEXT: usize = 500;
 
 /// A signed, low-frequency profile update. The avatar is a bounded thumbnail so
 /// profile data can travel over authenticated private gossip without inflating
@@ -66,6 +69,45 @@ fn profile_signing_bytes(network_id: &Id, node_id: &Id, kind: &str, display_name
     #[derive(Serialize)] struct View<'a> { domain: &'static str, network_id: &'a Id, node_id: &'a Id, kind: &'a str, display_name: &'a str, bio: &'a str, avatar: &'a Option<Vec<u8>>, revision: u64, ts: u64 }
     let mut buf = Vec::new();
     ciborium::into_writer(&View { domain: PROFILE_DOMAIN, network_id, node_id, kind, display_name, bio, avatar, revision, ts }, &mut buf).expect("serialize profile view");
+    buf
+}
+
+/// A signed text-only chat message. Attachments and media are intentionally not
+/// represented by this protocol.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub network_id: Id,
+    pub message_id: [u8; 16],
+    pub node_id: Id,
+    pub display_name: String,
+    pub text: String,
+    pub ts: u64,
+    pub system: bool,
+    pub signature: Vec<u8>,
+}
+
+impl ChatMessage {
+    pub fn signed(network_id: Id, key: &SigningKey, display_name: String, text: String, system: bool, ts: u64) -> Self {
+        let node_id = key.verifying_key().to_bytes();
+        let mut message_id = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut message_id);
+        let sig = key.sign(&chat_signing_bytes(&network_id, &message_id, &node_id, &display_name, &text, ts, system));
+        Self { network_id, message_id, node_id, display_name, text, ts, system, signature: sig.to_bytes().to_vec() }
+    }
+
+    pub fn verify(&self, network_id: &Id) -> bool {
+        if &self.network_id != network_id || self.display_name.chars().count() > MAX_PROFILE_NAME
+            || self.text.trim().is_empty() || self.text.chars().count() > MAX_CHAT_TEXT { return false; }
+        let Ok(sig): Result<[u8; 64], _> = self.signature.as_slice().try_into() else { return false; };
+        let Ok(vk) = VerifyingKey::from_bytes(&self.node_id) else { return false; };
+        vk.verify_strict(&chat_signing_bytes(&self.network_id, &self.message_id, &self.node_id, &self.display_name, &self.text, self.ts, self.system), &Signature::from_bytes(&sig)).is_ok()
+    }
+}
+
+fn chat_signing_bytes(network_id: &Id, message_id: &[u8; 16], node_id: &Id, display_name: &str, text: &str, ts: u64, system: bool) -> Vec<u8> {
+    #[derive(Serialize)] struct View<'a> { domain: &'static str, network_id: &'a Id, message_id: &'a [u8; 16], node_id: &'a Id, display_name: &'a str, text: &'a str, ts: u64, system: bool }
+    let mut buf = Vec::new();
+    ciborium::into_writer(&View { domain: CHAT_DOMAIN, network_id, message_id, node_id, display_name, text, ts, system }, &mut buf).expect("serialize chat view");
     buf
 }
 
@@ -261,6 +303,7 @@ pub enum GossipMsg {
     Presence(Presence),
     Locations(Locations),
     Profile(Profile),
+    Chat(ChatMessage),
     #[serde(other)]
     Unknown,
 }

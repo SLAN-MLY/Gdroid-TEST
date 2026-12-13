@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.ipn_mobile.AuditEntry
+import uniffi.ipn_mobile.ChatMessage
 import uniffi.ipn_mobile.EventListener
 import uniffi.ipn_mobile.MemberView
 import uniffi.ipn_mobile.MobileEngine
@@ -51,6 +52,9 @@ object EngineHolder {
 
     private val _status = MutableStateFlow<NetworkStatus?>(null)
     val status: StateFlow<NetworkStatus?> = _status.asStateFlow()
+
+    private val _chatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
 
     /** Local-only identities shown in the Gdroid van UI; never sent through Rust. */
     private val _profiles = MutableStateFlow<List<LocalProfile>>(emptyList())
@@ -378,6 +382,7 @@ object EngineHolder {
                     if (s != _status.value) {
                         _status.value = s
                     }
+                    _chatMessages.value = runCatching { engine?.chatMessages().orEmpty() }.getOrDefault(emptyList())
                 } while (statusRefreshAgain.getAndSet(false))
             } finally {
                 statusRefreshPending.set(false)
@@ -467,6 +472,8 @@ object EngineHolder {
         runCatching { requireEngine().broadcastVoice(payload) }
             .onFailure { emit("Voice chat send failed: ${it.message}") }
     }
+
+    suspend fun sendChatMessage(text: String) = io { requireEngine().sendChatMessage(text) }
 
     /** Measure RTT over the authenticated mesh connection, not ICMP/VPN routing. */
     suspend fun pingMember(nodeId: String): ULong = io {
