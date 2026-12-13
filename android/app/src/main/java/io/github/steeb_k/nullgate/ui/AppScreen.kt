@@ -415,7 +415,7 @@ private fun NetworkTab(status: NetworkStatus?, profile: LocalProfile, pending: L
                 member,
                 onMember,
                 speakingPeers.contains(member.nodeId) || (member.isSelf && localSpeaking),
-                pingMs = if (member.isSelf) 0L else member.pingMs?.toLong(),
+                pingMs = member.pingMs?.toLong(),
             )
         }
     }

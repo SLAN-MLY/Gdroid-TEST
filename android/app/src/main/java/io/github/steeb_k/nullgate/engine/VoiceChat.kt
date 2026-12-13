@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
@@ -52,6 +53,9 @@ object VoiceChat {
 
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var player: AudioTrack? = null
+    @Volatile private var audioManager: AudioManager? = null
+    private var previousAudioMode: Int? = null
+    private var previousSpeakerphoneOn: Boolean? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var automaticGainControl: AutomaticGainControl? = null
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -119,6 +123,16 @@ object VoiceChat {
 
         recorder = record
         player = track
+        // VOICE_COMMUNICATION normally prefers the earpiece. Explicitly route
+        // remote voice to the handset's main loudspeaker while the room is live.
+        val manager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (manager != null) {
+            previousAudioMode = manager.mode
+            previousSpeakerphoneOn = manager.isSpeakerphoneOn
+            manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            manager.isSpeakerphoneOn = true
+            audioManager = manager
+        }
         // These are platform-provided voice effects. They process this app's mic
         // path only; they do not capture or unlock audio from other applications.
         echoCanceler = runCatching { AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull()
@@ -169,6 +183,13 @@ object VoiceChat {
         runCatching { noiseSuppressor?.release() }
         recorder = null
         player = null
+        audioManager?.let { manager ->
+            runCatching { previousSpeakerphoneOn?.let { manager.isSpeakerphoneOn = it } }
+            runCatching { previousAudioMode?.let { manager.mode = it } }
+        }
+        audioManager = null
+        previousAudioMode = null
+        previousSpeakerphoneOn = null
         echoCanceler = null
         automaticGainControl = null
         noiseSuppressor = null

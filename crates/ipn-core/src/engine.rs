@@ -1920,7 +1920,8 @@ impl Engine {
                     ps.and_then(|p| p.profile_avatar.clone())
                 },
                 ping_ms: if is_self {
-                    None
+                    let rtts = self.inner.peer_rtt.lock().unwrap();
+                    (!rtts.is_empty()).then(|| rtts.values().sum::<u64>() / rtts.len() as u64)
                 } else {
                     self.inner.peer_rtt.lock().unwrap().get(id).copied()
                 },
