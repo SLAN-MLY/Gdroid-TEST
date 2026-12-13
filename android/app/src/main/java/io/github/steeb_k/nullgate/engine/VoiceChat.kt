@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -13,6 +14,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
+import android.os.Build
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +58,7 @@ object VoiceChat {
     @Volatile private var audioManager: AudioManager? = null
     private var previousAudioMode: Int? = null
     private var previousSpeakerphoneOn: Boolean? = null
+    private var previousCommunicationDevice: AudioDeviceInfo? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var automaticGainControl: AutomaticGainControl? = null
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -129,8 +132,17 @@ object VoiceChat {
         if (manager != null) {
             previousAudioMode = manager.mode
             previousSpeakerphoneOn = manager.isSpeakerphoneOn
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                previousCommunicationDevice = manager.communicationDevice
+            }
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
-            manager.isSpeakerphoneOn = true
+            val speaker = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && speaker != null) {
+                manager.setCommunicationDevice(speaker)
+            } else {
+                manager.isSpeakerphoneOn = true
+            }
             audioManager = manager
         }
         // These are platform-provided voice effects. They process this app's mic
@@ -184,12 +196,19 @@ object VoiceChat {
         recorder = null
         player = null
         audioManager?.let { manager ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    if (previousCommunicationDevice != null) manager.setCommunicationDevice(previousCommunicationDevice!!)
+                    else manager.clearCommunicationDevice()
+                }
+            }
             runCatching { previousSpeakerphoneOn?.let { manager.isSpeakerphoneOn = it } }
             runCatching { previousAudioMode?.let { manager.mode = it } }
         }
         audioManager = null
         previousAudioMode = null
         previousSpeakerphoneOn = null
+        previousCommunicationDevice = null
         echoCanceler = null
         automaticGainControl = null
         noiseSuppressor = null

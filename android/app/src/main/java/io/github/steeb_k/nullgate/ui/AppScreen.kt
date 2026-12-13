@@ -137,6 +137,17 @@ fun AppScreen(
         scope.launch { runCatching { action() }.onFailure { snackbar.showSnackbar(it.message ?: "Action failed") } }
     }
     LaunchedEffect(Unit) { EngineHolder.toasts.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(status?.members?.map { it.nodeId to it.online }) {
+        val snapshot = status ?: return@LaunchedEffect
+        while (true) {
+            // One deterministic initiator per pair measures authenticated mesh
+            // RTT; the Rust engine shares that result with both endpoints.
+            snapshot.members
+                .filter { it.online && !it.isSelf && it.nodeId > snapshot.selfNodeId }
+                .forEach { member -> runCatching { EngineHolder.pingMember(member.nodeId) } }
+            kotlinx.coroutines.delay(2_000)
+        }
+    }
 
     val destinations = remember {
         listOf(
@@ -393,19 +404,6 @@ private fun NetworkTab(status: NetworkStatus?, profile: LocalProfile, pending: L
     val speakingPeers by VoiceChat.speakingPeers.collectAsState()
     val localSpeaking by VoiceChat.localSpeaking.collectAsState()
     if (status == null) return NoNetwork(onCreate, onJoin)
-    LaunchedEffect(status.members.map { it.nodeId to it.online }) {
-        while (true) {
-            // Only the lexicographically lower node pings each pair. The result
-            // is then sent back to the other side, so both cards show one shared
-            // measurement instead of two unsynchronised local readings.
-            status.members
-                .filter { it.online && !it.isSelf && it.nodeId > status.selfNodeId }
-                .forEach { member ->
-                    runCatching { EngineHolder.pingMember(member.nodeId) }
-                }
-            kotlinx.coroutines.delay(2_000)
-        }
-    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { NetworkHero(status, profile, needsConsent, onEnableRouting, onToggle, onAddFriend) }
         if (status.selfRole != "peer" && pending.isNotEmpty()) item { pending.forEach { JoinRequestCard(it, { onApprove(it) }, { onDeny(it) }) } }
@@ -490,10 +488,15 @@ private fun AnimatedPowerToggle(online: Boolean, onToggle: (Boolean) -> Unit) {
                 Text(m.profileBio.orEmpty().ifBlank { "No bio shared" }, color = NeuralMuted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Column(horizontalAlignment = Alignment.End) {
-                pingMs?.let { Text("${it}ms", color = NeuralCyan, style = MaterialTheme.typography.labelSmall) }
                 if (speaking) Icon(Icons.Default.Mic, contentDescription = "Speaking", tint = Color(0xFF63F5B0), modifier = Modifier.size(20.dp))
                 Text(if (m.online) "●" else "○", color = if (m.online) Color(0xFF63F5B0) else NeuralMuted)
             }
+        }
+        pingMs?.let {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.End,
+            ) { Text("${it}ms", color = NeuralCyan, style = MaterialTheme.typography.labelSmall) }
         }
     }
 }
