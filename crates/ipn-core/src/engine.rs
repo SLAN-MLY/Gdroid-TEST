@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use arc_swap::ArcSwap;
@@ -65,6 +65,11 @@ const JOIN_ALPN: &[u8] = b"ipn/join/0";
 /// marker keeps them out of the IP/TUN path while retaining the roster + PSK
 /// admission performed by the mesh handshake.
 const VOICE_MAGIC: &[u8] = b"GVANVOICE1";
+/// Authenticated mesh RTT probes. These ride the already-admitted QUIC
+/// datagram connection, so Android does not need ICMP permissions or a VPN
+/// route to be enabled before measuring a member.
+const PING_MAGIC: &[u8] = b"GVANPING1";
+const PONG_MAGIC: &[u8] = b"GVANPONG1";
 const CONFIG_FILE: &str = "network.cbor";
 
 /// How often (ms) to re-seed the roster-doc live-sync gossip swarm as a periodic
@@ -458,6 +463,7 @@ struct Inner {
     data_dir: PathBuf,
     state: Mutex<State>,
     events: broadcast::Sender<EngineEvent>,
+    pending_pings: StdMutex<HashMap<[u8; 8], oneshot::Sender<()>>>,
     /// Live mesh connections by peer, kept in a cheap sync lock so the TUN read
     /// loop and per-connection datagram readers route without touching the async
     /// state mutex on every packet.
@@ -642,6 +648,7 @@ impl Engine {
                 gossip_sender: None,
             }),
             events,
+            pending_pings: StdMutex::new(HashMap::new()),
             conns: StdRwLock::new(HashMap::new()),
             routes: StdRwLock::new(RouteTable::default()),
             tun: StdRwLock::new(None),
@@ -744,6 +751,35 @@ impl Engine {
                 .context("send voice frame")?;
         }
         Ok(())
+    }
+
+    /// Measure round-trip time over the authenticated mesh connection to a peer.
+    /// This is deliberately not ICMP: the QUIC connection is the path the app
+    /// actually uses and is available even when Android's VPN route is pending.
+    pub async fn ping_peer(&self, peer_hex: &str) -> Result<u64> {
+        let mut peer = [0u8; 32];
+        data_encoding::HEXLOWER
+            .decode_mut(peer_hex.as_bytes(), &mut peer)
+            .map_err(|_| anyhow::anyhow!("invalid peer id"))?;
+        let conn = self.inner.conns.read().unwrap().get(&peer).cloned()
+            .ok_or_else(|| anyhow::anyhow!("peer is not connected"))?;
+        let mut nonce = [0u8; 8];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let (tx, rx) = oneshot::channel();
+        self.inner.pending_pings.lock().unwrap().insert(nonce, tx);
+        let mut frame = Vec::with_capacity(PING_MAGIC.len() + nonce.len());
+        frame.extend_from_slice(PING_MAGIC);
+        frame.extend_from_slice(&nonce);
+        let started = Instant::now();
+        if let Err(e) = conn.send_datagram(Bytes::from(frame)) {
+            self.inner.pending_pings.lock().unwrap().remove(&nonce);
+            return Err(e).context("send ping");
+        }
+        let result = tokio::time::timeout(Duration::from_secs(3), rx)
+            .await.map_err(|_| anyhow::anyhow!("ping timeout"))?
+            .map_err(|_| anyhow::anyhow!("ping cancelled"));
+        self.inner.pending_pings.lock().unwrap().remove(&nonce);
+        result.map(|_| started.elapsed().as_millis() as u64)
     }
 
     /// Switch the maintenance-loop pace. Android drops to [`Pace::Background`] when
@@ -3217,6 +3253,25 @@ async fn register_mesh(inner: &Arc<Inner>, peer: Id, conn: Connection) {
         let conn = conn.clone();
         tokio::spawn(async move {
             while let Ok(pkt) = conn.read_datagram().await {
+                if let Some(nonce) = pkt.strip_prefix(PING_MAGIC) {
+                    if nonce.len() == 8 {
+                        let mut frame = Vec::with_capacity(PONG_MAGIC.len() + nonce.len());
+                        frame.extend_from_slice(PONG_MAGIC);
+                        frame.extend_from_slice(nonce);
+                        let _ = conn.send_datagram(Bytes::from(frame));
+                    }
+                    continue;
+                }
+                if let Some(nonce) = pkt.strip_prefix(PONG_MAGIC) {
+                    if nonce.len() == 8 {
+                        let mut key = [0u8; 8];
+                        key.copy_from_slice(nonce);
+                        if let Some(tx) = inner.pending_pings.lock().unwrap().remove(&key) {
+                            let _ = tx.send(());
+                        }
+                    }
+                    continue;
+                }
                 if let Some(payload) = pkt.strip_prefix(VOICE_MAGIC) {
                     let peer_id = data_encoding::HEXLOWER.encode(&peer);
                     let _ = inner.events.send(EngineEvent::VoicePacket {

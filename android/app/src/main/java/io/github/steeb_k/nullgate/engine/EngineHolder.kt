@@ -468,6 +468,11 @@ object EngineHolder {
             .onFailure { emit("Voice chat send failed: ${it.message}") }
     }
 
+    /** Measure RTT over the authenticated mesh connection, not ICMP/VPN routing. */
+    suspend fun pingMember(nodeId: String): ULong = io {
+        requireEngine().pingMember(nodeId)
+    }
+
     suspend fun deleteNetwork() = io { requireEngine().deleteNetwork() }
     suspend fun rotateNetwork(): String = io { requireEngine().rotateNetwork() }
     suspend fun setNetworkName(name: String) = io { requireEngine().setNetworkName(name) }

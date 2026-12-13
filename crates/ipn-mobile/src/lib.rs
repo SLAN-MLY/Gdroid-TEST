@@ -340,6 +340,14 @@ impl MobileEngine {
         Ok(self.inner.engine.broadcast_voice(payload)?)
     }
 
+    /// Authenticated mesh round-trip time in milliseconds. The peer id is the
+    /// hexadecimal node id from `MemberView.node_id`.
+    pub fn ping_member(&self, node_id: String) -> Result<u64> {
+        Ok(self
+            .rt
+            .block_on(async { self.inner.engine.ping_peer(&node_id).await })?)
+    }
+
     pub fn status(&self) -> Result<NetworkStatus> {
         Ok(self
             .rt

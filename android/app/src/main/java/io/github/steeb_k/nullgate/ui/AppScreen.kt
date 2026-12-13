@@ -1,7 +1,6 @@
 package io.github.steeb_k.nullgate.ui
 
 import android.graphics.BitmapFactory
-import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -91,14 +90,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.net.InetAddress
 import kotlin.math.abs
 import io.github.steeb_k.nullgate.engine.EngineHolder
 import io.github.steeb_k.nullgate.engine.LocalProfile
 import io.github.steeb_k.nullgate.engine.VoiceChat
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import uniffi.ipn_mobile.MemberView
 import uniffi.ipn_mobile.NetworkStatus
 
@@ -110,14 +106,6 @@ private val NeuralViolet = Color(0xFFB99AFF)
 private val NeuralPink = Color(0xFFFF8EC8)
 private val NeuralText = Color(0xFFF5F5FF)
 private val NeuralMuted = Color(0xFFABB8DD)
-
-private suspend fun pingVirtualMember(ip: String): String = withContext(Dispatchers.IO) {
-    val started = SystemClock.elapsedRealtime()
-    val reachable = runCatching {
-        InetAddress.getByName(ip).isReachable(1_500)
-    }.getOrDefault(false)
-    if (reachable) "${SystemClock.elapsedRealtime() - started} ms" else "Timeout"
-}
 
 private data class NavDestination(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
@@ -404,20 +392,15 @@ private fun ProfileSummary(profile: LocalProfile, onClick: () -> Unit) {
 private fun NetworkTab(status: NetworkStatus?, profile: LocalProfile, pending: List<EngineHolder.PendingJoin>, needsConsent: Boolean, onEnableRouting: () -> Unit, onToggle: (Boolean) -> Unit, onMember: (MemberView) -> Unit, onApprove: (EngineHolder.PendingJoin) -> Unit, onDeny: (EngineHolder.PendingJoin) -> Unit, onCreate: () -> Unit, onJoin: () -> Unit, onAddFriend: () -> Unit) {
     val speakingPeers by VoiceChat.speakingPeers.collectAsState()
     val localSpeaking by VoiceChat.localSpeaking.collectAsState()
-    val scope = rememberCoroutineScope()
-    var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var pinging by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pingResults by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     if (status == null) return NoNetwork(onCreate, onJoin)
-    LaunchedEffect(status.members.map { it.nodeId to it.virtualIp }) {
+    LaunchedEffect(status.members.map { it.nodeId }) {
         status.members.forEach { member ->
-            val ip = member.virtualIp ?: return@forEach
-            if (member.nodeId !in pinging) {
-                pinging = pinging + member.nodeId
-                scope.launch {
-                    val result = pingVirtualMember(ip)
-                    pingResults = pingResults + (member.nodeId to result)
-                    pinging = pinging - member.nodeId
-                }
+            if (member.isSelf) {
+                pingResults = pingResults + (member.nodeId to 0L)
+            } else {
+                runCatching { EngineHolder.pingMember(member.nodeId).toLong() }
+                    .onSuccess { rtt -> pingResults = pingResults + (member.nodeId to rtt) }
             }
         }
     }
@@ -430,20 +413,7 @@ private fun NetworkTab(status: NetworkStatus?, profile: LocalProfile, pending: L
                 member,
                 onMember,
                 speakingPeers.contains(member.nodeId) || (member.isSelf && localSpeaking),
-                pingLabel = pingResults[member.nodeId],
-                pinging = member.nodeId in pinging,
-                onPing = member.virtualIp?.let { ip ->
-                    {
-                        if (member.nodeId !in pinging) {
-                            pinging = pinging + member.nodeId
-                            scope.launch {
-                                val result = pingVirtualMember(ip)
-                                pingResults = pingResults + (member.nodeId to result)
-                                pinging = pinging - member.nodeId
-                            }
-                        }
-                    }
-                },
+                pingMs = pingResults[member.nodeId],
             )
         }
     }
@@ -508,7 +478,7 @@ private fun AnimatedPowerToggle(online: Boolean, onToggle: (Boolean) -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { item { Text("Member profiles", color = NeuralText, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold); Text("View names, roles, bios, avatars and online state shared by network members.", color = NeuralMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp)) }; items(status.members, key = { it.nodeId }) { MemberCard(it, onMember, speakingPeers.contains(it.nodeId) || (it.isSelf && localSpeaking)) } }
 }
 
-@Composable private fun MemberCard(m: MemberView, onMember: (MemberView) -> Unit, speaking: Boolean = false, pingLabel: String? = null, pinging: Boolean = false, onPing: (() -> Unit)? = null) {
+@Composable private fun MemberCard(m: MemberView, onMember: (MemberView) -> Unit, speaking: Boolean = false, pingMs: Long? = null) {
     GlassCard(Modifier.fillMaxWidth().clickable { onMember(m) }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Avatar(m.profileAvatar?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }, 52.dp, m.profileName ?: m.hostname ?: "?")
@@ -517,19 +487,10 @@ private fun AnimatedPowerToggle(online: Boolean, onToggle: (Boolean) -> Unit) {
                 Text(listOfNotNull(m.profileKind?.replaceFirstChar { it.uppercase() }, m.virtualIp, m.role.takeIf { it.isNotBlank() }).joinToString("  ·  "), color = NeuralCyan, style = MaterialTheme.typography.labelSmall)
                 Text(m.profileBio.orEmpty().ifBlank { "No bio shared" }, color = NeuralMuted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(horizontalAlignment = Alignment.End) {
+                pingMs?.let { Text("${it}ms", color = NeuralCyan, style = MaterialTheme.typography.labelSmall) }
                 if (speaking) Icon(Icons.Default.Mic, contentDescription = "Speaking", tint = Color(0xFF63F5B0), modifier = Modifier.size(20.dp))
                 Text(if (m.online) "●" else "○", color = if (m.online) Color(0xFF63F5B0) else NeuralMuted)
-            }
-        }
-        if (onPing != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                TextButton(onClick = onPing, enabled = !pinging) {
-                    Text(if (pinging) "Pinging…" else "Ping")
-                }
-                pingLabel?.let {
-                    Text(it, color = if (it == "Timeout") NeuralPink else NeuralCyan, style = MaterialTheme.typography.labelSmall)
-                }
             }
         }
     }
