@@ -408,6 +408,19 @@ private fun NetworkTab(status: NetworkStatus?, profile: LocalProfile, pending: L
     var pingResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pinging by remember { mutableStateOf<Set<String>>(emptySet()) }
     if (status == null) return NoNetwork(onCreate, onJoin)
+    LaunchedEffect(status.members.map { it.nodeId to it.virtualIp }) {
+        status.members.forEach { member ->
+            val ip = member.virtualIp ?: return@forEach
+            if (member.nodeId !in pinging) {
+                pinging = pinging + member.nodeId
+                scope.launch {
+                    val result = pingVirtualMember(ip)
+                    pingResults = pingResults + (member.nodeId to result)
+                    pinging = pinging - member.nodeId
+                }
+            }
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { NetworkHero(status, profile, needsConsent, onEnableRouting, onToggle, onAddFriend) }
         if (status.selfRole != "peer" && pending.isNotEmpty()) item { pending.forEach { JoinRequestCard(it, { onApprove(it) }, { onDeny(it) }) } }
@@ -509,7 +522,7 @@ private fun AnimatedPowerToggle(online: Boolean, onToggle: (Boolean) -> Unit) {
                 Text(if (m.online) "●" else "○", color = if (m.online) Color(0xFF63F5B0) else NeuralMuted)
             }
         }
-        if (onPing != null && !m.isSelf) {
+        if (onPing != null) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 TextButton(onClick = onPing, enabled = !pinging) {
                     Text(if (pinging) "Pinging…" else "Ping")
