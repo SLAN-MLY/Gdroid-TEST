@@ -31,8 +31,8 @@ android {
         // scheme is MAJOR*10000 + MINOR*100 + PATCH (0.2.0 -> 200, 0.2.1 -> 201), so it
         // stays monotonic and decodable. A stale versionCode blocks in-place updates.
         // See docs/releasing.md + docs/android-packaging.md.
-        versionCode = 11005
-        versionName = "1.0.5"
+        versionCode = 11006
+        versionName = "1.0.6"
     }
 
     // Publish two installable APKs: arm64-v8a for modern phones and

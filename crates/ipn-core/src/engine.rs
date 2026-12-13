@@ -738,6 +738,35 @@ impl Engine {
             });
         }
 
+        // Keep RTT generation owned by the engine, not by a Compose tab. Only
+        // the lexicographically lower endpoint probes each pair; ping_peer then
+        // shares the measured value back to the other endpoint. This continues
+        // after create/join, tab changes, and screen navigation while online.
+        {
+            let ping_engine = Engine { inner: inner.clone() };
+            tokio::spawn(async move {
+                loop {
+                    let peers: Vec<Id> = ping_engine
+                        .inner
+                        .conns
+                        .read()
+                        .unwrap()
+                        .keys()
+                        .copied()
+                        .filter(|peer| ping_engine.inner.my_id < *peer)
+                        .collect();
+                    for peer in peers {
+                        let engine = ping_engine.clone();
+                        tokio::spawn(async move {
+                            let peer_hex = data_encoding::HEXLOWER.encode(&peer);
+                            let _ = engine.ping_peer(&peer_hex).await;
+                        });
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            });
+        }
+
         Ok(Engine { inner })
     }
 

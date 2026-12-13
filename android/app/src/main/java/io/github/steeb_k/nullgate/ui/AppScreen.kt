@@ -137,18 +137,6 @@ fun AppScreen(
         scope.launch { runCatching { action() }.onFailure { snackbar.showSnackbar(it.message ?: "Action failed") } }
     }
     LaunchedEffect(Unit) { EngineHolder.toasts.collect { snackbar.showSnackbar(it) } }
-    LaunchedEffect(status?.members?.map { it.nodeId to it.online }) {
-        val snapshot = status ?: return@LaunchedEffect
-        while (true) {
-            // One deterministic initiator per pair measures authenticated mesh
-            // RTT; the Rust engine shares that result with both endpoints.
-            snapshot.members
-                .filter { it.online && !it.isSelf && it.nodeId > snapshot.selfNodeId }
-                .forEach { member -> runCatching { EngineHolder.pingMember(member.nodeId) } }
-            kotlinx.coroutines.delay(2_000)
-        }
-    }
-
     val destinations = remember {
         listOf(
             NavDestination("Home", Icons.Default.Home),

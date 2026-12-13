@@ -138,6 +138,9 @@ object VoiceChat {
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
             val speaker = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                 .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            if (speaker != null) {
+                runCatching { track.preferredDevice = speaker }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && speaker != null) {
                 manager.setCommunicationDevice(speaker)
             } else {
