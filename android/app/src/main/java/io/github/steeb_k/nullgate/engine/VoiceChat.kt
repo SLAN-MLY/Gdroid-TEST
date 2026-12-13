@@ -104,7 +104,9 @@ object VoiceChat {
             AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        // Mic capture remains VOICE_COMMUNICATION; playback is
+                        // MEDIA so handset policy cannot force it to earpiece.
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -126,8 +128,9 @@ object VoiceChat {
 
         recorder = record
         player = track
-        // VOICE_COMMUNICATION normally prefers the earpiece. Explicitly route
-        // remote voice to the handset's main loudspeaker while the room is live.
+        // Playback is a MEDIA stream, not a call stream. Call-mode routing is
+        // what makes many handsets select the top earpiece. Keep the mic source
+        // as VOICE_COMMUNICATION, but route received PCM through the main speaker.
         val manager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (manager != null) {
             previousAudioMode = manager.mode
@@ -135,17 +138,13 @@ object VoiceChat {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 previousCommunicationDevice = manager.communicationDevice
             }
-            manager.mode = AudioManager.MODE_IN_COMMUNICATION
             val speaker = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                 .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
             if (speaker != null) {
                 runCatching { track.preferredDevice = speaker }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && speaker != null) {
-                manager.setCommunicationDevice(speaker)
-            } else {
-                manager.isSpeakerphoneOn = true
-            }
+            manager.mode = AudioManager.MODE_NORMAL
+            manager.isSpeakerphoneOn = true
             audioManager = manager
         }
         // These are platform-provided voice effects. They process this app's mic
@@ -265,7 +264,7 @@ object VoiceChat {
                 AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
